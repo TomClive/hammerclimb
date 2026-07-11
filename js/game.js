@@ -430,9 +430,30 @@ function draw(){
   ctx.beginPath(); ctx.arc(0, -32, 3, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 
-  // reach ring + cursor
+  // reach ring
   ctx.strokeStyle = "rgba(232,228,216,.08)"; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(pp.x, pp.y, TUNE.reach, 0, Math.PI * 2); ctx.stroke();
+
+  // true pointer (unclamped): follows the mouse across the whole screen so
+  // you never lose track of it beyond the reach ring. When it's outside the
+  // ring, a dashed line ties it back to the clamped hammer aim.
+  if (mouse.seen){
+    const beyond = Math.hypot(mouse.x - pp.x, mouse.y - pp.y) > TUNE.reach + 2;
+    if (beyond){
+      ctx.strokeStyle = "rgba(242,164,65,.28)"; ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(cursor.x, cursor.y); ctx.lineTo(mouse.x, mouse.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(242,164,65,.55)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(mouse.x - 10, mouse.y); ctx.lineTo(mouse.x + 10, mouse.y);
+      ctx.moveTo(mouse.x, mouse.y - 10); ctx.lineTo(mouse.x, mouse.y + 10);
+      ctx.stroke();
+    }
+  }
+
+  // clamped hammer aim: solid cross that rides the reach ring
   ctx.strokeStyle = "rgba(242,164,65,.85)"; ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(cursor.x - 7, cursor.y); ctx.lineTo(cursor.x + 7, cursor.y);
