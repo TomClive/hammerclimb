@@ -82,9 +82,10 @@ export const LEVELS = [
       [-100, 2000], [ 300, 2000], [ 650, 2000],   // flat start
       [1000, 1930], [1250, 1975],                 // warm-up bump
       [1650, 1800], [1900, 1815],                 // first real hill + crest
-      [2250, 2060], [2450, 2075],                 // the valley, low over the lava
-      [2900, 1760], [3100, 1780],                 // steeper hill
-      [3400, 1905],                               // descend
+      [2250, 2050], [2450, 2065],                 // the valley, low over the lava
+      [2620, 1990], [2800, 1915],                 // two shelves stair-stepping out of the valley
+      [3000, 1845], [3200, 1855],                 // second-hill crest (eased), then
+      [3400, 1930],                               // descend
       [3650, 1830], [3900, 1945], [4150, 1790],   // rolling doubles
       [4450, 1660], [4750, 1545],                 // the wall
       [5050, 1520], [5600, 1515], [5900, 1515],   // summit plateau
@@ -106,9 +107,13 @@ export const LEVELS = [
       [1520, 20, 5],   // on the first climb
       [1720, 15, 5],   // near the first crest
       [2180, 16, 7],   // into the valley
-      [2600, 17, 6],   // climbing out of the valley
-      [2760, 22, 6],   // on the steep face
-      [2880, 15, 5],   // near the top of the steep face
+      [2450, 18, 6],   // base of the second-hill climb
+      [2535, 15, 5],   // ladder hold
+      [2620, 22, 6],   // shelf 1 — handhold
+      [2710, 15, 5],   // ladder hold
+      [2800, 22, 6],   // shelf 2 — handhold
+      [2890, 15, 5],   // ladder hold
+      [2980, 16, 5],   // at the crest
       [3720, 15, 5],   // over the rolling doubles
       [3920, 16, 6],   //   "
       [4080, 14, 5],   //   "
