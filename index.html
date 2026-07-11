@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Over the Scrapheap — a hammer-climb prototype</title>
+<style>
+  :root{
+    --ink:#e8e4d8;
+    --dim:#9a94a8;
+    --accent:#f2a441;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#141020;font-family:"Courier New",ui-monospace,monospace;}
+  #game{display:block;width:100vw;height:100vh;cursor:none;touch-action:none;}
+  .hud{position:fixed;left:16px;top:14px;color:var(--ink);pointer-events:none;user-select:none;
+       text-shadow:0 2px 6px rgba(0,0,0,.6);line-height:1.5}
+  .hud .h{font-size:30px;font-weight:bold;letter-spacing:1px}
+  .hud .b{font-size:13px;color:var(--dim)}
+  #resetBtn{position:fixed;right:16px;top:14px;background:rgba(20,16,32,.55);color:var(--ink);
+       border:1px solid rgba(232,228,216,.35);padding:8px 14px;font-family:inherit;font-size:13px;
+       letter-spacing:1px;cursor:pointer;border-radius:4px}
+  #resetBtn:hover{border-color:var(--accent);color:var(--accent)}
+  #hint{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);color:var(--dim);
+       font-size:13px;letter-spacing:.5px;pointer-events:none;user-select:none;
+       text-shadow:0 2px 6px rgba(0,0,0,.6);transition:opacity 1.2s;text-align:center}
+  #intro{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+       background:rgba(10,8,18,.72);z-index:10;transition:opacity .5s}
+  #intro .card{max-width:460px;color:var(--ink);text-align:center;padding:32px}
+  #intro h1{font-size:26px;letter-spacing:2px;margin-bottom:14px;color:var(--accent)}
+  #intro p{font-size:14px;line-height:1.7;color:var(--ink);margin-bottom:10px}
+  #intro .small{font-size:12px;color:var(--dim)}
+  #banner{position:fixed;top:34%;left:50%;transform:translateX(-50%);color:var(--accent);
+       font-size:34px;letter-spacing:3px;text-shadow:0 3px 12px rgba(0,0,0,.7);
+       opacity:0;transition:opacity 1s;pointer-events:none;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div class="hud">
+  <div class="h"><span id="time">0.0</span></div>
+  <div class="b">best <span id="best">—</span></div>
+</div>
+<button id="resetBtn">reset</button>
+<div id="hint">move the mouse — the hammer follows. plant it behind you and push right.</div>
+<div id="banner">YOU GOT OVER IT</div>
+
+<div id="intro">
+  <div class="card">
+    <h1>OVER THE SCRAPHEAP</h1>
+    <p>A little robot in a cooking pot. A sledgehammer. A long road to the right with some things in the way.</p>
+    <p>The hammer is driven by motorised joints adapted from Bennett Foddy's released hammer code — it rotates and extends toward your cursor, and every push comes back through your body. Plant it behind you to shove yourself along, hook the tops of obstacles to haul over them.</p>
+    <p class="small">Stairs first. Small boxes next. Bigger ones after.<br>Click anywhere to begin.</p>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script>
+(() => {
+"use strict";
+const { Engine, Bodies, Body, Composite, Constraint, Vector } = Matter;
+
+/* ============================================================
+   TUNING — the interesting knobs, all in one place.
+   S = pixels per metre. Motor constants mirror Foddy's code:
+   angle error shaped as sign(a)*max(|a|/2, a*a) in DEGREES,
+   motor speed = shaped*3, clamped to ±800 deg/s, faded by
+   (cursorDist/deadzone)^2. Slider speed = -pd*|pd|*speedFactor
+   *dot^4, giving axis-blended extension.
+   ============================================================ */
+const S = 40;                     // px per metre
+const TUNE = {
+  reach:        3.4 * S,          // cursor clamp radius around player
+  poleMin:      0.9 * S,          // min hammer length
+  poleMax:      3.1 * S,          // max hammer length
+  angleEpsilon: 2,                // deg — motor deadband
+  deadzone:     1.0 * S,          // px — cursor-near-body fade
+  motorGain:    3,                // Foddy's *3
+  motorMaxDeg:  800,              // ±deg/s clamp
+  slideFactor:  11,               // Foddy's speedFactor ceiling
+  slideMaxMS:   7,                // m/s extension rate clamp
+  servoGain:    0.85,             // fraction of velocity error corrected per tick
+  maxPlayerDv:  1.1,              // px/tick — caps how hard the motor can shove the body
+  uprightK:     0.007,            // weeble ballast strength (torque ~ sin(tilt))
+  uprightDamp:  0.03,             // light damping — lets him rock a few times
+  uprightMax:   0.018,            // max angular correction per tick
+  camLerp:      0.06,
+};
+
+/* ---------- canvas ---------- */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let W = 0, H = 0, ZOOM = 1;
+function resize(){
+  W = canvas.width  = window.innerWidth  * devicePixelRatio;
+  H = canvas.height = window.innerHeight * devicePixelRatio;
+  canvas.style.width  = window.innerWidth + "px";
+  canvas.style.height = window.innerHeight + "px";
+  ZOOM = Math.min(1.15, Math.max(0.62, H / (900 * devicePixelRatio))) * devicePixelRatio;
+}
+window.addEventListener("resize", resize); resize();
+
+/* ---------- physics world ---------- */
+const engine = Engine.create();
+engine.gravity.y = 1.0;
+const world = engine.world;
+
+const GROUND_TOP = 2000;
+const START = { x: 400, y: GROUND_TOP - 24 };
+const FINISH_X = 5500;
+
+// terrain: [cx, cy, w, h, kind]  kind: 0 ground, 1 ledge, 2 block, 3 branch, 4 finish, 5 wall
+// Left-to-right course. Every obstacle is isolated on flat ground with
+// 350px+ of clear run-up either side, so there's always room to swing.
+//   1. flat start (learn to push along the ground)
+//   2. staircase up 55px risers to an upper plateau
+//   3. small hops: 70 / 90 / 100px boxes
+//   4. bigger: a 130px block, then a two-tier climb (110 + 110)
+//   5. flag
+const terrainDefs = [
+  [ 750, 2045, 1560,  90, 0],   // lower ground, top 2000
+  // --- staircase (risers 55px, treads 160px deep) ---
+  [1580, 1972, 160,  55, 2],    // top 1945
+  [1740, 1945, 160, 110, 2],    // top 1890
+  [1900, 1917, 160, 165, 2],    // top 1835
+  [2060, 1890, 160, 220, 2],    // top 1780
+  // --- upper plateau ---
+  [4170, 1890, 4060, 220, 0],   // top 1780, x 2140 -> 6200
+  // --- small obstacles ---
+  [2600, 1745,  90,  70, 2],    // top 1710  (hop:  70)
+  [3050, 1735, 110,  90, 2],    // top 1690  (hop:  90)
+  [3500, 1730, 160, 100, 2],    // top 1680  (hop: 100)
+  // --- bigger obstacles ---
+  [4000, 1715, 150, 130, 2],    // top 1650  (hook the lip: 130)
+  [4450, 1725, 260, 110, 2],    // two-tier: lower, top 1670
+  [4480, 1615, 140, 110, 2],    //           upper, top 1560
+  // --- finish ---
+  [5500, 1760, 300,  40, 4],    // flag pedestal, top 1740
+  // --- bounds ---
+  [ -20, 1500,  60, 1400, 5],   // left wall
+  [5920, 1400,  60, 1600, 5],   // right wall
+];
+const terrain = terrainDefs.map(([x,y,w,h,kind]) => {
+  const b = Bodies.rectangle(x, y, w, h, {
+    isStatic: true, friction: 1, frictionStatic: 1.4, restitution: 0,
+    label: "terrain"
+  });
+  b.kind = kind; b.w = w; b.h = h;
+  return b;
+});
+Composite.add(world, terrain);
+const summitBody = terrain.find(b => b.kind === 4);
+
+/* ---------- decoration (non-physical) ---------- */
+const LAVA_Y = 2140;
+// [x, surfaceTopY, type]  type: 1 plant, 2 glowplant
+const DECOR = [
+  [ 560, 2000, 1], [ 720, 2000, 2], [1290, 2000, 1],
+  [1600, 1945, 1],                                     // on the first stair
+  [2420, 1780, 1], [2790, 1780, 2],
+  [3320, 1780, 1], [3540, 1680, 1],                    // one on top of the 100px box
+  [3760, 1780, 1], [4210, 1780, 2],
+  [4700, 1780, 1], [5140, 1780, 1],
+  [5330, 1780, 2], [5660, 1780, 1],
+];
+
+/* ---------- rocks: static anchors — reliable grip for the hammer ---------- */
+// [x, surfaceTopY, circumradius, sides]
+const rockDefs = [
+  [ 250, 2000, 16, 6],
+  [1010, 2000, 20, 5],
+  [2260, 1780, 15, 7],
+  [3240, 1780, 22, 6],
+  [3860, 1780, 14, 5],   // just before the 130px block — traction for the hook
+  [4360, 1780, 18, 6],   // at the foot of the two-tier
+  [4890, 1780, 24, 7],
+];
+const rocks = rockDefs.map(([x, sy, r, n], i) => {
+  const b = Bodies.polygon(x, sy - r + 4, n, r, {
+    isStatic: true, friction: 1, frictionStatic: 1.6, restitution: 0,
+    label: "rock"
+  });
+  Body.rotate(b, (i * 0.9) % Math.PI);
+  return b;
+});
+Composite.add(world, rocks);
+
+/* ---------- crates: dynamic — push them where you need a step ---------- */
+// [x, surfaceTopY, size]
+const crateDefs = [
+  [ 850, 2000, 56],
+  [4120, 1780, 56],   // near the 130px block — shove it against, hop up
+  [4560, 1780, 44],   // at the two-tier
+];
+const crates = crateDefs.map(([x, sy, sz]) => {
+  const b = Bodies.rectangle(x, sy - sz / 2 - 1, sz, sz, {
+    density: 0.0015, friction: 0.9, frictionStatic: 1.2, restitution: 0,
+    frictionAir: 0.01, label: "crate"
+  });
+  b.cw = sz;
+  b.homeX = b.position.x; b.homeY = b.position.y;
+  return b;
+});
+Composite.add(world, crates);
+
+const noSelfHit = Body.nextGroup(true); // negative group: player & hammer never collide
+
+const player = Bodies.circle(START.x, START.y, 22, {
+  density: 0.001, friction: 0.35, frictionStatic: 0.5, restitution: 0,
+  frictionAir: 0.012, collisionFilter: { group: noSelfHit }, label: "player"
+});
+Body.setInertia(player, player.inertia * 6); // heavy pot: resists spinning
+
+const hammer = Bodies.circle(START.x + 80, START.y - 30, 10, {
+  density: 0.0012, friction: 1, frictionStatic: 2, restitution: 0,
+  frictionAir: 0.02, collisionFilter: { group: noSelfHit }, label: "hammer"
+});
+
+let poleLen = 2.2 * S;
+const pole = Constraint.create({
+  bodyA: player, bodyB: hammer,
+  length: poleLen, stiffness: 0.9, damping: 0.08
+});
+Composite.add(world, [player, hammer, pole]);
+
+/* ---------- input: mouse position mapped to world, clamped to reach ---------- */
+const mouse = { x: 0, y: 0, seen: false };
+function pointerToWorld(clientX, clientY){
+  const cx = clientX * devicePixelRatio, cy = clientY * devicePixelRatio;
+  return {
+    x: cam.x + (cx - W / 2) / ZOOM,
+    y: cam.y + (cy - H / 2) / ZOOM
+  };
+}
+window.addEventListener("mousemove", e => {
+  const p = pointerToWorld(e.clientX, e.clientY);
+  mouse.x = p.x; mouse.y = p.y; mouse.seen = true;
+  if (started && !won && runStart === null) runStart = performance.now();
+});
+window.addEventListener("touchmove", e => {
+  const t = e.touches[0]; if (!t) return;
+  const p = pointerToWorld(t.clientX, t.clientY);
+  mouse.x = p.x; mouse.y = p.y; mouse.seen = true;
+  if (started && !won && runStart === null) runStart = performance.now();
+  e.preventDefault();
+}, { passive: false });
+window.addEventListener("touchstart", e => {
+  const t = e.touches[0]; if (!t) return;
+  const p = pointerToWorld(t.clientX, t.clientY);
+  mouse.x = p.x; mouse.y = p.y; mouse.seen = true;
+}, { passive: true });
+
+/* ---------- the Foddy motor, per fixed tick ---------- */
+const clamp   = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clamp01 = v => clamp(v, 0, 1);
+
+let cursor = { x: START.x + 80, y: START.y - 30 };
+
+function hammerMotor(){
+  const pp = player.position, hp = hammer.position;
+
+  // --- fake cursor: mouse pos clamped to reach radius around the player ---
+  if (mouse.seen){
+    let dx = mouse.x - pp.x, dy = mouse.y - pp.y;
+    const d = Math.hypot(dx, dy) || 1e-6;
+    if (d > TUNE.reach){ dx *= TUNE.reach / d; dy *= TUNE.reach / d; }
+    cursor.x = pp.x + dx; cursor.y = pp.y + dy;
+  }
+
+  // pole frame
+  let ux = hp.x - pp.x, uy = hp.y - pp.y;
+  const rlen = Math.hypot(ux, uy) || 1e-6;
+  ux /= rlen; uy /= rlen;
+  const tx = -uy, ty = ux;                       // tangential axis
+
+  // --- hinge motor: signed angle from pole to (player -> cursor) ---
+  const cx = cursor.x - pp.x, cy = cursor.y - pp.y;
+  const cdist = Math.hypot(cx, cy) || 1e-6;
+  const cross = ux * cy - uy * cx;
+  const dot   = ux * cx + uy * cy;
+  const angRaw = Math.atan2(cross, dot) * 180 / Math.PI;   // degrees, like Unity
+
+  // nonlinear shaping: quadratic when far, halved when near (Foddy)
+  let a = Math.sign(angRaw) * Math.max(Math.abs(angRaw) / 2, angRaw * angRaw);
+  a *= clamp01(Math.abs(a) / TUNE.angleEpsilon);
+  const motorDeg = clamp(
+    a * TUNE.motorGain * Math.pow(clamp01(cdist / TUNE.deadzone), 2),
+    -TUNE.motorMaxDeg, TUNE.motorMaxDeg
+  );
+  const omega = motorDeg * Math.PI / 180;        // rad/s
+
+  // velocity servo: correct tangential relative velocity toward omega*r,
+  // as equal-and-opposite impulses (this is where the climbing force lives)
+  const vh = hammer.velocity, vp = player.velocity;
+  const vt   = (vh.x - vp.x) * tx + (vh.y - vp.y) * ty;   // px per tick
+  const vtDes = omega * rlen / 60;
+  const mh = hammer.mass, mp = player.mass;
+  const mu = (mh * mp) / (mh + mp);              // reduced mass
+  let J = TUNE.servoGain * (vtDes - vt) * mu;
+  const Jmax = TUNE.maxPlayerDv * mp;
+  J = clamp(J, -Jmax, Jmax);
+  Body.setVelocity(hammer, { x: vh.x + (J / mh) * tx, y: vh.y + (J / mh) * ty });
+  Body.setVelocity(player, { x: vp.x - (J / mp) * tx, y: vp.y - (J / mp) * ty });
+
+  // --- slider motor: extension along the pole axis ---
+  let tdx = hp.x - cursor.x, tdy = hp.y - cursor.y;       // tipDelta = tip - mw
+  const tdLen = Math.hypot(tdx, tdy) || 1e-6;
+  const dotProd = (ux * tdx + uy * tdy) / tdLen;
+  const posDelta = (tdLen / S) * dotProd;                 // metres, signed
+  const axisBlend = Math.pow(dotProd, 4);
+  const rate = clamp(-posDelta * Math.abs(posDelta) * TUNE.slideFactor * axisBlend,
+                     -TUNE.slideMaxMS, TUNE.slideMaxMS);  // m/s
+  poleLen = clamp(poleLen + rate * S / 60, TUNE.poleMin, TUNE.poleMax);
+  pole.length = poleLen;
+}
+
+/* ---------- self-righting: weeble-wobble ballast ---------- */
+// Restoring torque ~ sin(tilt): near-zero when upright (free to lean and
+// rock), maximal at 90°, still correct-signed upside down — so he always
+// comes back, but never feels pinned.
+function selfRight(){
+  let a = player.angle % (2 * Math.PI);
+  if (a >  Math.PI) a -= 2 * Math.PI;
+  if (a < -Math.PI) a += 2 * Math.PI;
+  const av = player.angularVelocity;
+  const dv = clamp(-Math.sin(a) * TUNE.uprightK - av * TUNE.uprightDamp,
+                   -TUNE.uprightMax, TUNE.uprightMax);
+  Body.setAngularVelocity(player, av + dv);
+}
+
+/* ---------- camera / HUD / game state ---------- */
+const cam = { x: START.x, y: START.y - 160 };
+let won = false, started = false;
+let runStart = null, runTime = 0, bestTime = null;
+
+const timeEl  = document.getElementById("time");
+const bestEl  = document.getElementById("best");
+const banner  = document.getElementById("banner");
+const hint    = document.getElementById("hint");
+const intro   = document.getElementById("intro");
+
+function fmtTime(s){
+  if (s >= 60){
+    const m = Math.floor(s / 60);
+    return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0");
+  }
+  return s.toFixed(1);
+}
+
+function progressM(){
+  return Math.max(0, (player.position.x - START.x) / S);
+}
+
+function reset(){
+  Body.setPosition(player, { x: START.x, y: START.y });
+  Body.setVelocity(player, { x: 0, y: 0 });
+  Body.setAngularVelocity(player, 0);
+  Body.setAngle(player, 0);
+  Body.setPosition(hammer, { x: START.x + 80, y: START.y - 30 });
+  Body.setVelocity(hammer, { x: 0, y: 0 });
+  poleLen = 2.2 * S; pole.length = poleLen;
+  for (const c of crates){
+    Body.setPosition(c, { x: c.homeX, y: c.homeY });
+    Body.setVelocity(c, { x: 0, y: 0 });
+    Body.setAngularVelocity(c, 0);
+    Body.setAngle(c, 0);
+  }
+  won = false; banner.style.opacity = 0;
+  runStart = null; runTime = 0;
+}
+document.getElementById("resetBtn").addEventListener("click", () => { reset(); });
+
+intro.addEventListener("click", () => {
+  intro.style.opacity = 0; started = true;
+  setTimeout(() => intro.remove(), 500);
+  setTimeout(() => hint.style.opacity = 0, 9000);
+});
+
+/* ---------- rendering ---------- */
+const rockFill  = { 0:"#3a3550", 1:"#46405e", 2:"#403a58", 3:"#5c4632", 4:"#46405e", 5:"#2e2a42" };
+const rockTop   = { 0:"#7c8f5a", 1:"#8aa065", 2:"#8aa065", 3:"#5c4632", 4:"#c9a856", 5:"#2e2a42" };
+
+function draw(){
+  // sky: darkens near ground, warms toward the summit
+  const h01 = clamp01(progressM() / ((FINISH_X - START.x) / S));   // 0 at start, 1 at flag
+  const top = lerpColor([20,16,34], [72,44,80], h01);
+  const bot = lerpColor([34,26,54], [16,12,28], h01);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // stars, parallax
+  ctx.fillStyle = "rgba(240,236,220,.55)";
+  for (let i = 0; i < 60; i++){
+    const sx = (i * 137.51) % 2400;
+    const sy = (i * 71.13) % 2400;
+    const px = ((sx - cam.x * 0.15) % 2400 + 2400) % 2400 / 2400 * W;
+    const py = ((sy - cam.y * 0.15) % 2400 + 2400) % 2400 / 2400 * H;
+    ctx.fillRect(px, py, 2, 2);
+  }
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(ZOOM, ZOOM);
+  ctx.translate(-cam.x, -cam.y);
+
+  const t = performance.now();
+
+  // ---- lava: glowing river far below (decorative, for now) ----
+  // glow rising off the surface
+  const glow = ctx.createLinearGradient(0, LAVA_Y - 170, 0, LAVA_Y);
+  glow.addColorStop(0, "rgba(255,110,40,0)");
+  glow.addColorStop(1, "rgba(255,110,40,.30)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(-300, LAVA_Y - 170, 6600, 170);
+  // molten body with a slow-moving surface
+  const lg = ctx.createLinearGradient(0, LAVA_Y, 0, LAVA_Y + 620);
+  lg.addColorStop(0, "#ff9440");
+  lg.addColorStop(0.25, "#e5551e");
+  lg.addColorStop(1, "#5a0e06");
+  ctx.fillStyle = lg;
+  ctx.beginPath();
+  ctx.moveTo(-300, LAVA_Y + 640);
+  ctx.lineTo(-300, LAVA_Y);
+  for (let x = -300; x <= 6300; x += 60){
+    ctx.lineTo(x, LAVA_Y + Math.sin(x * 0.011 + t * 0.0011) * 6
+                         + Math.sin(x * 0.031 - t * 0.0007) * 3);
+  }
+  ctx.lineTo(6300, LAVA_Y + 640);
+  ctx.closePath(); ctx.fill();
+  // rising embers
+  for (let i = 0; i < 34; i++){
+    const ex = (i * 547.3) % 6200;
+    const cyc = 2600 + (i % 5) * 700;
+    const p = ((t * (0.05 + (i % 7) * 0.012) + i * 913) % cyc) / cyc;
+    const ey = LAVA_Y + 6 - p * 300;
+    const wob = Math.sin(t * 0.002 + i) * 14 * p;
+    ctx.fillStyle = `rgba(255,${150 - p * 90 | 0},60,${(1 - p) * 0.75})`;
+    ctx.beginPath(); ctx.arc(ex + wob, ey, 2.4 - p, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // terrain
+  for (const b of terrain){
+    const x = b.position.x - b.w / 2, y = b.position.y - b.h / 2;
+    ctx.fillStyle = rockFill[b.kind];
+    ctx.fillRect(x, y, b.w, b.h);
+    if (b.kind !== 5){
+      ctx.fillStyle = rockTop[b.kind];
+      ctx.fillRect(x, y, b.w, Math.min(9, b.h));
+    }
+  }
+
+  // ---- rocks (physical: drawn from their body vertices) ----
+  for (const r of rocks){
+    const vs = r.vertices;
+    ctx.fillStyle = "#544e70";
+    ctx.beginPath();
+    ctx.moveTo(vs[0].x, vs[0].y);
+    for (let j = 1; j < vs.length; j++) ctx.lineTo(vs[j].x, vs[j].y);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(232,228,216,.16)"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(vs[0].x, vs[0].y);
+    ctx.lineTo(vs[1].x, vs[1].y);
+    ctx.lineTo(vs[2].x, vs[2].y);
+    ctx.stroke();
+  }
+
+  // ---- crates (physical: pushable) ----
+  for (const c of crates){
+    const s2 = c.cw / 2;
+    ctx.save();
+    ctx.translate(c.position.x, c.position.y);
+    ctx.rotate(c.angle);
+    ctx.fillStyle = "#8a6a44";
+    ctx.fillRect(-s2, -s2, c.cw, c.cw);
+    ctx.strokeStyle = "#5e4630"; ctx.lineWidth = 4;
+    ctx.strokeRect(-s2 + 2, -s2 + 2, c.cw - 4, c.cw - 4);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-s2 + 4, -s2 + 4); ctx.lineTo(s2 - 4, s2 - 4);
+    ctx.moveTo(s2 - 4, -s2 + 4); ctx.lineTo(-s2 + 4, s2 - 4);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(232,228,216,.08)";
+    ctx.fillRect(-s2, -s2, c.cw, 6);
+    ctx.restore();
+  }
+
+  // ---- plants (decorative) ----
+  for (let i = 0; i < DECOR.length; i++){
+    const [dx, dy, type] = DECOR[i];
+    const sway = Math.sin(t * 0.0012 + dx * 0.05) * 4;
+    const hgt = 20 + (i * 11) % 14;
+    ctx.strokeStyle = type === 2 ? "#5d7a8c" : "#6d8a55";
+    ctx.lineWidth = 2.2; ctx.lineCap = "round";
+    for (let s = -1; s <= 1; s++){
+      ctx.beginPath();
+      ctx.moveTo(dx + s * 4, dy);
+      ctx.quadraticCurveTo(dx + s * 6 + sway * 0.5, dy - hgt * 0.6,
+                           dx + s * 8 + sway, dy - hgt * (0.8 + Math.abs(s) * 0.15));
+      ctx.stroke();
+    }
+    if (type === 2){
+      const pulse = 0.55 + Math.sin(t * 0.003 + dx) * 0.25;
+      const bx = dx + 8 + sway, by = dy - hgt * 0.95;
+      const rg = ctx.createRadialGradient(bx, by, 0, bx, by, 12);
+      rg.addColorStop(0, `rgba(140,230,255,${pulse})`);
+      rg.addColorStop(1, "rgba(140,230,255,0)");
+      ctx.fillStyle = rg;
+      ctx.beginPath(); ctx.arc(bx, by, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#cdeffb";
+      ctx.beginPath(); ctx.arc(bx, by, 3, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // summit flag
+  const fx = summitBody.position.x, fy = summitBody.position.y - summitBody.h / 2;
+  ctx.strokeStyle = "#d8d4c4"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx, fy - 70); ctx.stroke();
+  ctx.fillStyle = "#f2a441";
+  ctx.beginPath(); ctx.moveTo(fx, fy - 70); ctx.lineTo(fx + 34, fy - 60); ctx.lineTo(fx, fy - 50);
+  ctx.closePath(); ctx.fill();
+
+  // pole + hammer head
+  const pp = player.position, hp = hammer.position;
+  ctx.strokeStyle = "#8a6a44"; ctx.lineWidth = 6; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(pp.x, pp.y); ctx.lineTo(hp.x, hp.y); ctx.stroke();
+  const ang = Math.atan2(hp.y - pp.y, hp.x - pp.x);
+  ctx.save();
+  ctx.translate(hp.x, hp.y); ctx.rotate(ang);
+  ctx.fillStyle = "#c8cad4";
+  ctx.fillRect(-9, -14, 20, 28);
+  ctx.fillStyle = "#9a9cae"; ctx.fillRect(7, -14, 4, 28);
+  ctx.restore();
+
+  // the robot in the pot
+  ctx.save();
+  ctx.translate(pp.x, pp.y); ctx.rotate(player.angle);
+  // pot
+  ctx.fillStyle = "#5a5a68";
+  ctx.beginPath(); ctx.arc(0, 4, 22, 0, Math.PI); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#6c6c7c"; ctx.fillRect(-24, 0, 48, 7);
+  // robot head
+  ctx.fillStyle = "#c87f3a";
+  ctx.fillRect(-13, -22, 26, 24);
+  ctx.fillStyle = "#1a1626";
+  ctx.fillRect(-9, -15, 7, 7); ctx.fillRect(3, -15, 7, 7);
+  ctx.fillStyle = "#f2e9c8";
+  ctx.fillRect(-7.5, -13.5, 4, 4); ctx.fillRect(4.5, -13.5, 4, 4);
+  // antenna
+  ctx.strokeStyle = "#c87f3a"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, -22); ctx.lineTo(0, -30); ctx.stroke();
+  ctx.fillStyle = "#f2a441";
+  ctx.beginPath(); ctx.arc(0, -32, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // reach ring + cursor
+  ctx.strokeStyle = "rgba(232,228,216,.08)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(pp.x, pp.y, TUNE.reach, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = "rgba(242,164,65,.85)"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cursor.x - 7, cursor.y); ctx.lineTo(cursor.x + 7, cursor.y);
+  ctx.moveTo(cursor.x, cursor.y - 7); ctx.lineTo(cursor.x, cursor.y + 7);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function rgb(c){ return `rgb(${c[0]|0},${c[1]|0},${c[2]|0})`; }
+function lerpColor(a, b, t){ return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t]; }
+
+/* ---------- main loop: fixed-step physics, rAF render ---------- */
+let acc = 0, last = performance.now();
+const STEP = 1000 / 60;
+
+function frame(now){
+  acc += Math.min(50, now - last); last = now;
+  while (acc >= STEP){
+    if (started){
+      hammerMotor();
+      selfRight();
+      Engine.update(engine, STEP);
+    }
+    acc -= STEP;
+  }
+
+  // camera follows, biased upward
+  cam.x += (player.position.x + 70 - cam.x) * TUNE.camLerp;
+  cam.y += (player.position.y - 120 - cam.y) * TUNE.camLerp;
+
+  // HUD: run clock
+  if (started && runStart !== null && !won){
+    runTime = (performance.now() - runStart) / 1000;
+  }
+  timeEl.textContent = fmtTime(runTime);
+  bestEl.textContent = bestTime === null ? "—" : fmtTime(bestTime);
+
+  // win check: standing on (or above) the flag pedestal
+  if (!won &&
+      player.position.y < summitBody.position.y - summitBody.h / 2 - 10 &&
+      Math.abs(player.position.x - summitBody.position.x) < summitBody.w / 2){
+    won = true;
+    const newBest = bestTime === null || runTime < bestTime;
+    if (newBest) bestTime = runTime;
+    banner.textContent = "YOU GOT OVER IT — " + fmtTime(runTime) +
+                         (newBest ? "  ★ new best" : "");
+    banner.style.opacity = 1;
+    setTimeout(() => banner.style.opacity = 0, 5000);
+  }
+
+  // fell out of the world somehow
+  if (player.position.y > GROUND_TOP + 400) reset();
+
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
