@@ -93,18 +93,29 @@ export const LEVELS = [
     walls: [ [-40, 60, 1400], [5860, 60, 1600] ], // [cx, w, h] kind-5 bounds
     // resolved against the surface at build time
     decorX: [
-      [ 480, 1], [ 800, 2], [1180, 1], [1560, 1], [1980, 2],
-      [2350, 1], [2620, 1], [3050, 2], [3520, 1], [3820, 1],
-      [4080, 2], [4380, 1], [4900, 1], [5250, 2], [5650, 1],
+      [ 480, 1], [ 800, 2], [1180, 1], [1420, 1], [1560, 1], [1740, 2],
+      [1980, 2], [2350, 1], [2620, 1], [2820, 2], [3050, 2], [3520, 1],
+      [3820, 1], [3960, 1], [4080, 2], [4380, 1], [4520, 1], [4700, 2],
+      [4900, 1], [5250, 2], [5650, 1],
     ],
+    // rocks are the real handholds — plants are just scenery. Dense on the
+    // steep valley climb-out and the final wall so there's always a hold.
     rocksX: [
       [ 560, 18, 6],   // flat start — practice grip
+      [1400, 16, 6],   // early on the first climb
       [1520, 20, 5],   // on the first climb
+      [1720, 15, 5],   // near the first crest
       [2180, 16, 7],   // into the valley
+      [2600, 17, 6],   // climbing out of the valley
       [2760, 22, 6],   // on the steep face
-      [3720, 15, 5],
+      [2880, 15, 5],   // near the top of the steep face
+      [3720, 15, 5],   // over the rolling doubles
+      [3920, 16, 6],   //   "
+      [4080, 14, 5],   //   "
       [4300, 20, 6],   // foot of the wall
+      [4470, 17, 6],   // low on the wall
       [4620, 24, 7],   // mid-wall anchor — the crux hold
+      [4720, 16, 6],   // high on the wall, before the plateau
     ],
     cratesX: [
       [ 900, 56],

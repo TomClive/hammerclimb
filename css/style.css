@@ -7,7 +7,9 @@
 }
 *{margin:0;padding:0;box-sizing:border-box}
 html,body{height:100%;overflow:hidden;background:#141020;font-family:"Courier New",ui-monospace,monospace;}
-#game{display:block;width:100vw;height:100vh;cursor:none;touch-action:none;}
+/* keep the OS cursor visible on desktop: hiding it meant the pointer got
+   lost the moment it left the window. crosshair suits the aiming. */
+#game{display:block;width:100vw;height:100vh;cursor:crosshair;touch-action:none;}
 button{font-family:inherit}
 
 /* ---------- in-run HUD ---------- */
