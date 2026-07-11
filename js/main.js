@@ -1,13 +1,34 @@
 // Screen flow, HUD, and leaderboard UI. The game itself lives in game.js.
-import { LEVELS } from "./levels.js";
+import { LEVELS as DEFAULT_LEVELS } from "./levels.js";
 import {
   initGame, loadLevel, resetRun, setPlaying, fmtTime, currentLevel, setHooks,
 } from "./game.js";
 import {
-  fetchScores, submitScore, getPlayerName, setPlayerName, getBest, setBest,
+  fetchScores, submitScore, getPlayerName, setPlayerName, getBest, setBest, fetchLevels,
 } from "./api.js";
 
 const $ = (id) => document.getElementById(id);
+
+// Active level set — resolved at boot: designer preview > server > built-in.
+let LEVELS = DEFAULT_LEVELS;
+
+async function resolveLevels(){
+  // Designer "play test" opens the game with ?preview=1 and stashes the set
+  // in localStorage (shared across tabs). Only honoured with the flag, so
+  // normal play never picks it up.
+  try {
+    if (new URLSearchParams(location.search).get("preview")){
+      const parsed = JSON.parse(localStorage.getItem("hammerclimb.preview"));
+      if (Array.isArray(parsed) && parsed.length) return parsed;
+    }
+  } catch { /* ignore */ }
+  // Otherwise use the server's saved levels, falling back to the built-ins.
+  try {
+    const { levels } = await fetchLevels();
+    if (Array.isArray(levels) && levels.length) return levels;
+  } catch { /* offline / no backend */ }
+  return DEFAULT_LEVELS;
+}
 
 /* ---------- screens ---------- */
 const SCREENS = ["menu", "board", "win"];
@@ -212,5 +233,9 @@ $("btn-board-close").addEventListener("click", () => show(boardReturn));
 
 /* ---------- boot ---------- */
 initGame($("game"));
-renderMenu();
+renderMenu();       // paint immediately with built-ins so there's no flash
 show("menu");
+resolveLevels().then((levels) => {
+  LEVELS = levels;
+  renderMenu();     // repaint with the resolved set (server/preview) if different
+});

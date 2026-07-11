@@ -8,6 +8,9 @@ Restart=always
 RestartSec=3
 User=www-data
 Environment=HAMMERCLIMB_DATA=/var/lib/hammerclimb
+# Optional: set HAMMERCLIMB_EDIT_KEY here to enable the level designer's save
+# endpoint. The leading '-' means the service still starts if the file is absent.
+EnvironmentFile=-/etc/hammerclimb.env
 # Hardening
 NoNewPrivileges=true
 ProtectSystem=strict

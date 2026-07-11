@@ -133,7 +133,7 @@ export const LEVELS = [
 /* ---------- heightfield helpers ---------- */
 
 // Catmull-Rom through anchors, sampled roughly every `step` px of x.
-function sampleHeightfield(anchors, step = 45){
+export function sampleHeightfield(anchors, step = 45){
   const pts = [];
   for (let i = 0; i < anchors.length - 1; i++){
     const p0 = anchors[Math.max(0, i - 1)], p1 = anchors[i],
@@ -153,7 +153,7 @@ function sampleHeightfield(anchors, step = 45){
   return pts;
 }
 
-function surfaceYAt(pts, x){
+export function surfaceYAt(pts, x){
   if (x <= pts[0].x) return pts[0].y;
   for (let i = 1; i < pts.length; i++){
     if (pts[i].x >= x){
